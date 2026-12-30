@@ -2,20 +2,16 @@ name: build
 on: [push, workflow_dispatch]
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Cai Theos
-        run: |
-          brew install ldid make
-          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+      - uses: Randomblock1/theos-action@v1
       - name: Build
         run: |
-          export THEOS="$HOME/theos"
-          export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"
-          make FINALPACKAGE=1
+          export THEOS="${THEOS:-$GITHUB_WORKSPACE/theos}"
+          make FINALPACKAGE=1 ARCHS=arm64
           mkdir out
-          cp .theos/obj/JBTSGhost_v9.dylib out/
+          cp "$(find .theos -name JBTSGhost_v9.dylib | head -n 1)" out/
       - uses: actions/upload-artifact@v4
         with:
           name: JBTSGhost_v9
