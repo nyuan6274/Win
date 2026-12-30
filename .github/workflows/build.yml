@@ -1,1 +1,22 @@
-
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cai Theos
+        run: |
+          brew install ldid make
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+      - name: Build
+        run: |
+          export THEOS="$HOME/theos"
+          export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"
+          make FINALPACKAGE=1
+          mkdir out
+          cp .theos/obj/JBTSGhost_v9.dylib out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JBTSGhost_v9
+          path: out/
