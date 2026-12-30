@@ -10,34 +10,59 @@ static BOOL on(NSString *k) { return [NSUserDefaults.standardUserDefaults boolFo
 
 static NSUInteger nSeen, nRead, nTyping, nOnline, nMade, nHooked;
 static NSMutableString *info;
-static void hook_add(void (*orig)(id, SEL, id), id self, SEL _cmd, id request) {
-    nSeen++;
+static NSUInteger nPack;
+static IMP ourAdd;
+static Class svcClass;
+
+// Trả về YES nếu yêu cầu cần bị bỏ
+static BOOL filter(id request) {
     NSData *p = nil;
     if ([request respondsToSelector:@selector(payload)])
         p = ((NSData *(*)(id, SEL))objc_msgSend)(request, @selector(payload));
-    if (p.length >= 4) {
-        uint32_t c = 0;
-        [p getBytes:&c length:4];
-        // messages.readHistory, channels.readHistory
-        if (on(kRead) && (c == 0x0e306d3a || c == 0xcc104937)) { nRead++; return; }
-        // messages.setTyping
-        if (on(kTyping) && c == 0x58943ee2) { nTyping++; return; }
-        // account.updateStatus: ép offline = boolTrue
-        if (on(kOnline) && c == 0x6628562c && p.length == 8) {
-            uint32_t yes = 0x997275b5;
-            NSMutableData *m = [p mutableCopy];
-            [m replaceBytesInRange:NSMakeRange(4, 4) withBytes:&yes];
-            [request setValue:m forKey:@"payload"];
-            nOnline++;
-        }
+    if (p.length < 4) return NO;
+    uint32_t c = 0;
+    [p getBytes:&c length:4];
+    // messages.readHistory, channels.readHistory
+    if (on(kRead) && (c == 0x0e306d3a || c == 0xcc104937)) { nRead++; return YES; }
+    // messages.setTyping
+    if (on(kTyping) && c == 0x58943ee2) { nTyping++; return YES; }
+    // account.updateStatus: ép offline = boolTrue
+    if (on(kOnline) && c == 0x6628562c && p.length == 8) {
+        uint32_t yes = 0x997275b5;
+        NSMutableData *m = [p mutableCopy];
+        [m replaceBytesInRange:NSMakeRange(4, 4) withBytes:&yes];
+        if (![m isEqualToData:p]) { [request setValue:m forKey:@"payload"]; nOnline++; }
     }
+    return NO;
+}
+
+static void hook_add(void (*orig)(id, SEL, id), id self, SEL _cmd, id request) {
+    nSeen++;
+    if (filter(request)) return;
     orig(self, _cmd, request);
+}
+
+// Điểm chặn dự phòng: lọc hàng đợi ngay trước khi đóng gói gửi đi
+static void hookPack(void) {
+    static BOOL done;
+    SEL sel = NSSelectorFromString(@"mtProtoMessageTransaction:authInfoSelector:sessionInfo:scheme:");
+    Method m = class_getInstanceMethod(objc_getClass("MTRequestMessageService"), sel);
+    if (done || !m) return;
+    done = YES;
+    id (*orig)(id, SEL, id, NSInteger, id, id) = (void *)method_getImplementation(m);
+    method_setImplementation(m, imp_implementationWithBlock(^id(id me, id proto, NSInteger auth, id session, id scheme) {
+        nPack++;
+        NSMutableArray *reqs = [me valueForKey:@"_requests"];
+        for (id r in [reqs copy])
+            if (filter(r)) [reqs removeObject:r];
+        return orig(me, sel, proto, auth, session, scheme);
+    }));
 }
 
 @interface JBTSMenu : NSObject
 @end
 
-static UIView *gPanel;
+static UIWindow *gPanel;
 
 static UILabel *label(UIView *card, NSString *text, CGFloat y, CGFloat w, UIFont *font, UIColor *color) {
     UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(20, y, w, 32)];
@@ -93,18 +118,24 @@ static UILabel *label(UIView *card, NSString *text, CGFloat y, CGFloat w, UIFont
 
     UILabel *d = label(card, @"", y, sw, [UIFont systemFontOfSize:11], UIColor.secondaryLabelColor);
     d.numberOfLines = 0;
-    d.text = [NSString stringWithFormat:@"Hook: %lu | Tạo: %lu | Gửi: %lu\nChặn xem: %lu | nhập: %lu | online: %lu%@",
-        (unsigned long)nHooked, (unsigned long)nMade, (unsigned long)nSeen,
+    Method am = class_getInstanceMethod(svcClass, NSSelectorFromString(@"addRequest:"));
+    BOOL kept = am && method_getImplementation(am) == ourAdd;
+    d.text = [NSString stringWithFormat:@"Hook: %lu (%@) | Tạo: %lu | Gửi: %lu | Gói: %lu\nChặn xem: %lu | nhập: %lu | online: %lu%@",
+        (unsigned long)nHooked, kept ? @"còn" : @"bị ghi đè", (unsigned long)nMade, (unsigned long)nSeen, (unsigned long)nPack,
         (unsigned long)nRead, (unsigned long)nTyping, (unsigned long)nOnline, info];
     d.frame = CGRectMake(20, y, sw, 64);
     y += 76;
 
     card.frame = CGRectMake((w.bounds.size.width - cw) / 2, (w.bounds.size.height - y) / 2, cw, y);
     [bg addSubview:card];
-    [w addSubview:bg];
-    gPanel = bg;
+    UIViewController *vc = [UIViewController new];
+    [vc.view addSubview:bg];
+    gPanel = [[UIWindow alloc] initWithWindowScene:w.windowScene];
+    gPanel.windowLevel = UIWindowLevelAlert + 1;
+    gPanel.rootViewController = vc;
+    gPanel.hidden = NO;
 }
-+ (void)close { [gPanel removeFromSuperview]; gPanel = nil; }
++ (void)close { gPanel.hidden = YES; gPanel = nil; }
 + (void)toggle:(UISwitch *)s {
     [NSUserDefaults.standardUserDefaults setBool:s.on forKey:[self keys][s.tag]];
 }
@@ -155,9 +186,11 @@ static void install(void) {
         for (unsigned int j = 0; j < count; j++) {
             if (method_getName(list[j]) != sel) continue;
             void (*orig)(id, SEL, id) = (void *)method_getImplementation(list[j]);
-            method_setImplementation(list[j], imp_implementationWithBlock(^(id me, id req) {
+            ourAdd = imp_implementationWithBlock(^(id me, id req) {
                 hook_add(orig, me, sel, req);
-            }));
+            });
+            svcClass = all[i];
+            method_setImplementation(list[j], ourAdd);
             nHooked++;
             NSString *img = @(class_getImageName(all[i]) ?: "?");
             [info appendFormat:@"\n%s (%@)", name, img.lastPathComponent];
@@ -185,7 +218,8 @@ __attribute__((constructor)) static void boot(void) {
     info = [NSMutableString new];
     install();
     countMade();
+    hookPack();
     [NSNotificationCenter.defaultCenter addObserver:JBTSMenu.class selector:@selector(attach:)
         name:UIWindowDidBecomeKeyNotification object:nil];
-    dispatch_async(dispatch_get_main_queue(), ^{ install(); countMade(); });
+    dispatch_async(dispatch_get_main_queue(), ^{ install(); countMade(); hookPack(); });
 }
