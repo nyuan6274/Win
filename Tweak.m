@@ -8,9 +8,9 @@ static NSString *const kTyping = @"JBTSGhostTyping";
 
 static BOOL on(NSString *k) { return [NSUserDefaults.standardUserDefaults boolForKey:k]; }
 
-static void (*orig_add)(id, SEL, id);
-static NSUInteger nSeen, nRead, nTyping, nOnline;
-static void hook_add(id self, SEL _cmd, id request) {
+static NSUInteger nSeen, nRead, nTyping, nOnline, nMade, nHooked;
+static NSMutableString *info;
+static void hook_add(void (*orig)(id, SEL, id), id self, SEL _cmd, id request) {
     nSeen++;
     NSData *p = nil;
     if ([request respondsToSelector:@selector(payload)])
@@ -31,52 +31,161 @@ static void hook_add(id self, SEL _cmd, id request) {
             nOnline++;
         }
     }
-    orig_add(self, _cmd, request);
+    orig(self, _cmd, request);
 }
 
 @interface JBTSMenu : NSObject
 @end
+
+static UIView *gPanel;
+
+static UILabel *label(UIView *card, NSString *text, CGFloat y, CGFloat w, UIFont *font, UIColor *color) {
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(20, y, w, 32)];
+    l.text = text; l.font = font; l.textColor = color;
+    l.adjustsFontSizeToFitWidth = YES;
+    [card addSubview:l];
+    return l;
+}
+
 @implementation JBTSMenu
-+ (void)show:(UILongPressGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateBegan) return;
-    UIViewController *vc = ((UIWindow *)g.view).rootViewController;
-    while (vc.presentedViewController) vc = vc.presentedViewController;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"JBTSGhost"
-        message:[NSString stringWithFormat:@"Hook: %@\nYêu cầu: %lu\nChặn đã xem: %lu | đang nhập: %lu | trực tuyến: %lu",
-            orig_add ? @"OK" : @"LỖI", (unsigned long)nSeen, (unsigned long)nRead, (unsigned long)nTyping, (unsigned long)nOnline] preferredStyle:UIAlertControllerStyleAlert];
-    NSArray *items = @[@[kRead, @"Ẩn đã xem"], @[kOnline, @"Ẩn trực tuyến"], @[kTyping, @"Ẩn đang nhập"]];
-    for (NSArray *i in items) {
-        NSString *t = [NSString stringWithFormat:@"%@: %@", i[1], on(i[0]) ? @"BẬT" : @"TẮT"];
-        [a addAction:[UIAlertAction actionWithTitle:t style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-            [NSUserDefaults.standardUserDefaults setBool:!on(i[0]) forKey:i[0]];
-        }]];
++ (NSArray *)keys { return @[kRead, kOnline, kTyping]; }
+
++ (void)open:(UIWindow *)w {
+    if (gPanel) return;
+    CGFloat cw = MIN(w.bounds.size.width - 40, 350), sw = cw - 40;
+    UIView *bg = [[UIView alloc] initWithFrame:w.bounds];
+    bg.backgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
+    UIView *card = [[UIView alloc] initWithFrame:CGRectZero];
+    card.backgroundColor = UIColor.systemBackgroundColor;
+    card.layer.cornerRadius = 24;
+
+    UIFont *bold = [UIFont boldSystemFontOfSize:17], *normal = [UIFont systemFontOfSize:16];
+    label(card, @"JBTSGhost", 14, sw - 40, bold, UIColor.labelColor);
+    UIButton *x = [UIButton buttonWithType:UIButtonTypeSystem];
+    x.frame = CGRectMake(cw - 56, 10, 44, 40);
+    x.titleLabel.font = [UIFont systemFontOfSize:24];
+    [x setTitle:@"✕" forState:UIControlStateNormal];
+    [x addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:x];
+
+    CGFloat y = 56;
+    NSArray *names = @[@"Xem tin nhắn ẩn danh", @"Tắt trực tuyến", @"Ẩn đang nhập",
+        @"Lưu tin nhắn đã xoá", @"Lịch sử sửa tin nhắn", @"Dịch tin nhắn (clipboard)", @"Chạm 2 lần sao chép"];
+    for (NSUInteger i = 0; i < names.count; i++) {
+        if (i == 0) { label(card, @"Quyền riêng tư", y, sw, bold, UIColor.labelColor); y += 36; }
+        if (i == 3) { label(card, @"Trò chuyện (chưa hỗ trợ)", y, sw, bold, UIColor.labelColor); y += 36; }
+        BOOL ready = i < 3;
+        label(card, names[i], y, sw - 62, normal, ready ? UIColor.labelColor : UIColor.secondaryLabelColor);
+        UISwitch *s = [[UISwitch alloc] initWithFrame:CGRectMake(cw - 72, y, 51, 31)];
+        s.tag = i; s.enabled = ready;
+        s.on = ready && on([self keys][i]);
+        [s addTarget:self action:@selector(toggle:) forControlEvents:UIControlEventValueChanged];
+        [card addSubview:s];
+        y += 42;
     }
-    [a addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
-    [vc presentViewController:a animated:YES completion:nil];
+
+    UIButton *credit = [UIButton buttonWithType:UIButtonTypeSystem];
+    credit.frame = CGRectMake(20, y + 4, sw, 34);
+    [credit setTitle:@"By Yuan ( JB×TS…) Tele @yuansii97" forState:UIControlStateNormal];
+    [credit addTarget:self action:@selector(credit) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:credit];
+    y += 42;
+
+    UILabel *d = label(card, @"", y, sw, [UIFont systemFontOfSize:11], UIColor.secondaryLabelColor);
+    d.numberOfLines = 0;
+    d.text = [NSString stringWithFormat:@"Hook: %lu | Tạo: %lu | Gửi: %lu\nChặn xem: %lu | nhập: %lu | online: %lu%@",
+        (unsigned long)nHooked, (unsigned long)nMade, (unsigned long)nSeen,
+        (unsigned long)nRead, (unsigned long)nTyping, (unsigned long)nOnline, info];
+    d.frame = CGRectMake(20, y, sw, 64);
+    y += 76;
+
+    card.frame = CGRectMake((w.bounds.size.width - cw) / 2, (w.bounds.size.height - y) / 2, cw, y);
+    [bg addSubview:card];
+    [w addSubview:bg];
+    gPanel = bg;
+}
++ (void)close { [gPanel removeFromSuperview]; gPanel = nil; }
++ (void)toggle:(UISwitch *)s {
+    [NSUserDefaults.standardUserDefaults setBool:s.on forKey:[self keys][s.tag]];
+}
++ (void)credit {
+    [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://t.me/yuansii97"] options:@{} completionHandler:nil];
+}
++ (void)show:(UILongPressGestureRecognizer *)g {
+    if (g.state == UIGestureRecognizerStateBegan) [self open:(UIWindow *)g.view];
+}
+// Cử chỉ 1 ngón chỉ nhận ở vị trí tab Chat (tab thứ 3 trong 4 tab)
++ (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t {
+    if (gPanel) return NO;
+    UIView *w = g.view;
+    CGPoint p = [t locationInView:w];
+    CGFloat rx = p.x / w.bounds.size.width;
+    if ([t.view isKindOfClass:UITextView.class] || [t.view isKindOfClass:UITextField.class]) return NO;
+    return p.y > w.bounds.size.height - 95 && rx > 0.52 && rx < 0.70;
+}
++ (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o {
+    return YES;
 }
 + (void)attach:(NSNotification *)n {
     UIWindow *w = n.object;
     static char key;
     if (objc_getAssociatedObject(w, &key)) return;
-    UILongPressGestureRecognizer *g = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(show:)];
-    g.numberOfTouchesRequired = 3;
-    g.cancelsTouchesInView = NO;
-    [w addGestureRecognizer:g];
-    objc_setAssociatedObject(w, &key, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UILongPressGestureRecognizer *tab = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(show:)];
+    tab.minimumPressDuration = 0.5;
+    tab.delegate = (id)self;
+    [w addGestureRecognizer:tab];
+    UILongPressGestureRecognizer *three = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(show:)];
+    three.numberOfTouchesRequired = 3;
+    three.cancelsTouchesInView = NO;
+    [w addGestureRecognizer:three];
+    objc_setAssociatedObject(w, &key, tab, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 @end
 
 static void install(void) {
-    if (orig_add) return;
-    Method m = class_getInstanceMethod(objc_getClass("MTRequestMessageService"), NSSelectorFromString(@"addRequest:"));
-    if (!m) { NSLog(@"[JBTSGhost] không thấy MTRequestMessageService"); return; }
-    orig_add = (void *)method_getImplementation(m);
-    method_setImplementation(m, (IMP)hook_add);
+    if (nHooked) return;
+    SEL sel = NSSelectorFromString(@"addRequest:");
+    unsigned int total = 0;
+    Class *all = objc_copyClassList(&total);
+    for (unsigned int i = 0; i < total; i++) {
+        const char *name = class_getName(all[i]);
+        if (!strstr(name, "RequestMessageService")) continue;
+        unsigned int count = 0;
+        Method *list = class_copyMethodList(all[i], &count);
+        for (unsigned int j = 0; j < count; j++) {
+            if (method_getName(list[j]) != sel) continue;
+            void (*orig)(id, SEL, id) = (void *)method_getImplementation(list[j]);
+            method_setImplementation(list[j], imp_implementationWithBlock(^(id me, id req) {
+                hook_add(orig, me, sel, req);
+            }));
+            nHooked++;
+            NSString *img = @(class_getImageName(all[i]) ?: "?");
+            [info appendFormat:@"\n%s (%@)", name, img.lastPathComponent];
+        }
+        free(list);
+    }
+    free(all);
+}
+
+// Đếm số yêu cầu được tạo ra, để biết app có dùng MTRequest không
+static void countMade(void) {
+    static BOOL done;
+    SEL sel = NSSelectorFromString(@"setPayload:metadata:shortMetadata:responseParser:");
+    Method m = class_getInstanceMethod(objc_getClass("MTRequest"), sel);
+    if (done || !m) return;
+    done = YES;
+    void (*orig)(id, SEL, id, id, id, id) = (void *)method_getImplementation(m);
+    method_setImplementation(m, imp_implementationWithBlock(^(id me, id a, id b, id c, id d) {
+        nMade++;
+        orig(me, sel, a, b, c, d);
+    }));
 }
 
 __attribute__((constructor)) static void boot(void) {
+    info = [NSMutableString new];
     install();
+    countMade();
     [NSNotificationCenter.defaultCenter addObserver:JBTSMenu.class selector:@selector(attach:)
         name:UIWindowDidBecomeKeyNotification object:nil];
-    dispatch_async(dispatch_get_main_queue(), ^{ install(); });
+    dispatch_async(dispatch_get_main_queue(), ^{ install(); countMade(); });
 }
