@@ -28,7 +28,9 @@ static BOOL filter(id request) {
     uint32_t c = 0;
     [p getBytes:&c length:4];
     // messages.readHistory, channels.readHistory
-    if (on(kRead) && (c == 0x0e306d3a || c == 0xcc104937)) { nRead++; return YES; }
+    // thêm: readDiscussion (nhóm có chủ đề), readMessageContents
+    if (on(kRead) && (c == 0x0e306d3a || c == 0xcc104937 || c == 0xf731a9f4 ||
+                      c == 0x36a73f77 || c == 0xeab5dc38)) { nRead++; return YES; }
     // messages.setTyping
     if (on(kTyping) && c == 0x58943ee2) { nTyping++; return YES; }
     // account.updateStatus: ép offline = boolTrue
