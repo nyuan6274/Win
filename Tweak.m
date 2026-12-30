@@ -5,6 +5,11 @@
 static NSString *const kRead = @"JBTSGhostRead";
 static NSString *const kOnline = @"JBTSGhostOnline";
 static NSString *const kTyping = @"JBTSGhostTyping";
+static NSString *const kDeleted = @"JBTSChatDeleted";
+static NSString *const kEdited = @"JBTSChatEdited";
+static NSString *const kTranslate = @"JBTSChatTranslate";
+static NSString *const kDoubleTap = @"JBTSChatDoubleTap";
+static uint32_t recent[10];
 
 static BOOL on(NSString *k) { return [NSUserDefaults.standardUserDefaults boolForKey:k]; }
 
@@ -38,6 +43,12 @@ static BOOL filter(id request) {
 
 static void hook_add(void (*orig)(id, SEL, id), id self, SEL _cmd, id request) {
     nSeen++;
+    NSData *p = [request respondsToSelector:@selector(payload)]
+        ? ((NSData *(*)(id, SEL))objc_msgSend)(request, @selector(payload)) : nil;
+    if (p.length >= 4) {
+        memmove(recent + 1, recent, sizeof(recent) - sizeof(recent[0]));
+        [p getBytes:recent length:4];
+    }
     if (filter(request)) return;
     orig(self, _cmd, request);
 }
@@ -73,7 +84,7 @@ static UILabel *label(UIView *card, NSString *text, CGFloat y, CGFloat w, UIFont
 }
 
 @implementation JBTSMenu
-+ (NSArray *)keys { return @[kRead, kOnline, kTyping]; }
++ (NSArray *)keys { return @[kRead, kOnline, kTyping, kDeleted, kEdited, kTranslate, kDoubleTap]; }
 
 + (void)open:(UIWindow *)w {
     if (gPanel) return;
@@ -98,8 +109,8 @@ static UILabel *label(UIView *card, NSString *text, CGFloat y, CGFloat w, UIFont
         @"Lưu tin nhắn đã xoá", @"Lịch sử sửa tin nhắn", @"Dịch tin nhắn (clipboard)", @"Chạm 2 lần sao chép"];
     for (NSUInteger i = 0; i < names.count; i++) {
         if (i == 0) { label(card, @"Quyền riêng tư", y, sw, bold, UIColor.labelColor); y += 36; }
-        if (i == 3) { label(card, @"Trò chuyện (chưa hỗ trợ)", y, sw, bold, UIColor.labelColor); y += 36; }
-        BOOL ready = i < 3;
+        if (i == 3) { label(card, @"Trò chuyện", y, sw, bold, UIColor.labelColor); y += 36; }
+        BOOL ready = i != 3 && i != 4;
         label(card, names[i], y, sw - 62, normal, ready ? UIColor.labelColor : UIColor.secondaryLabelColor);
         UISwitch *s = [[UISwitch alloc] initWithFrame:CGRectMake(cw - 72, y, 51, 31)];
         s.tag = i; s.enabled = ready;
@@ -108,6 +119,13 @@ static UILabel *label(UIView *card, NSString *text, CGFloat y, CGFloat w, UIFont
         [card addSubview:s];
         y += 42;
     }
+
+    UIButton *tr = [UIButton buttonWithType:UIButtonTypeSystem];
+    tr.frame = CGRectMake(20, y, sw, 34);
+    [tr setTitle:@"Dịch nội dung đã sao chép" forState:UIControlStateNormal];
+    [tr addTarget:self action:@selector(translate) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:tr];
+    y += 36;
 
     UIButton *credit = [UIButton buttonWithType:UIButtonTypeSystem];
     credit.frame = CGRectMake(20, y + 4, sw, 34);
@@ -123,8 +141,12 @@ static UILabel *label(UIView *card, NSString *text, CGFloat y, CGFloat w, UIFont
     d.text = [NSString stringWithFormat:@"Hook: %lu (%@) | Tạo: %lu | Gửi: %lu | Gói: %lu\nChặn xem: %lu | nhập: %lu | online: %lu%@",
         (unsigned long)nHooked, kept ? @"còn" : @"bị ghi đè", (unsigned long)nMade, (unsigned long)nSeen, (unsigned long)nPack,
         (unsigned long)nRead, (unsigned long)nTyping, (unsigned long)nOnline, info];
-    d.frame = CGRectMake(20, y, sw, 64);
-    y += 76;
+    NSMutableString *codes = [NSMutableString stringWithString:@"\nMã:"];
+    for (int k = 0; k < 10; k++)
+        if (recent[k]) [codes appendFormat:@" %08x", recent[k]];
+    d.text = [d.text stringByAppendingString:codes];
+    d.frame = CGRectMake(20, y, sw, 92);
+    y += 100;
 
     card.frame = CGRectMake((w.bounds.size.width - cw) / 2, (w.bounds.size.height - y) / 2, cw, y);
     [bg addSubview:card];
@@ -142,34 +164,71 @@ static UILabel *label(UIView *card, NSString *text, CGFloat y, CGFloat w, UIFont
 + (void)credit {
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://t.me/yuansii97"] options:@{} completionHandler:nil];
 }
++ (void)alert:(NSString *)text {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"JBTSGhost" message:text preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+    [gPanel.rootViewController presentViewController:a animated:YES completion:nil];
+}
++ (void)translate {
+    if (!on(kTranslate)) { [self alert:@"Hãy bật mục Dịch tin nhắn trước."]; return; }
+    NSString *src = UIPasteboard.generalPasteboard.string;
+    if (!src.length) { [self alert:@"Chưa có nội dung được sao chép."]; return; }
+    NSURLComponents *u = [NSURLComponents componentsWithString:@"https://translate.googleapis.com/translate_a/single"];
+    u.queryItems = @[[NSURLQueryItem queryItemWithName:@"client" value:@"gtx"],
+        [NSURLQueryItem queryItemWithName:@"sl" value:@"auto"], [NSURLQueryItem queryItemWithName:@"tl" value:@"vi"],
+        [NSURLQueryItem queryItemWithName:@"dt" value:@"t"], [NSURLQueryItem queryItemWithName:@"q" value:src]];
+    [[NSURLSession.sharedSession dataTaskWithURL:u.URL completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+        id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        NSMutableString *out = [NSMutableString string];
+        if ([json isKindOfClass:NSArray.class] && [json count] && [json[0] isKindOfClass:NSArray.class])
+            for (NSArray *part in json[0])
+                if ([part isKindOfClass:NSArray.class] && part.count && [part[0] isKindOfClass:NSString.class])
+                    [out appendString:part[0]];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self alert:out.length ? out : @"Không dịch được."]; });
+    }] resume];
+}
+// Chạm 2 lần: lấy nhãn trợ năng của bong bóng tin nhắn (thử nghiệm)
++ (void)copyFrom:(UIView *)v {
+    for (int depth = 0; v && depth < 8; depth++, v = v.superview) {
+        NSString *t = v.accessibilityValue.length ? v.accessibilityValue : v.accessibilityLabel;
+        if (t.length) { UIPasteboard.generalPasteboard.string = t; return; }
+    }
+}
+// Theo dõi chạm trực tiếp, không bị cử chỉ của Telegram huỷ
++ (void)handle:(UIEvent *)e {
+    static NSUInteger token;
+    static CGPoint start;
+    UITouch *t = e.allTouches.anyObject;
+    UIWindow *w = t.window;
+    if (e.type != UIEventTypeTouches || gPanel || !w) return;
+    CGPoint p = [t locationInView:w];
+    if (t.phase == UITouchPhaseBegan) {
+        NSUInteger mine = ++token;
+        start = p;
+        CGFloat rx = p.x / w.bounds.size.width;
+        if (p.y > w.bounds.size.height - 100 && rx > 0.50 && rx < 0.72)
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (mine == token) [self open:w];
+            });
+    } else if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
+        if (t.phase == UITouchPhaseEnded) token++;
+        if (t.phase == UITouchPhaseEnded && t.tapCount == 2 && on(kDoubleTap)) [self copyFrom:t.view];
+    } else if (t.phase == UITouchPhaseMoved && hypot(p.x - start.x, p.y - start.y) > 20) {
+        token++;
+    }
+}
 + (void)show:(UILongPressGestureRecognizer *)g {
     if (g.state == UIGestureRecognizerStateBegan) [self open:(UIWindow *)g.view];
-}
-// Cử chỉ 1 ngón chỉ nhận ở vị trí tab Chat (tab thứ 3 trong 4 tab)
-+ (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t {
-    if (gPanel) return NO;
-    UIView *w = g.view;
-    CGPoint p = [t locationInView:w];
-    CGFloat rx = p.x / w.bounds.size.width;
-    if ([t.view isKindOfClass:UITextView.class] || [t.view isKindOfClass:UITextField.class]) return NO;
-    return p.y > w.bounds.size.height - 95 && rx > 0.52 && rx < 0.70;
-}
-+ (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o {
-    return YES;
 }
 + (void)attach:(NSNotification *)n {
     UIWindow *w = n.object;
     static char key;
     if (objc_getAssociatedObject(w, &key)) return;
-    UILongPressGestureRecognizer *tab = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(show:)];
-    tab.minimumPressDuration = 0.5;
-    tab.delegate = (id)self;
-    [w addGestureRecognizer:tab];
     UILongPressGestureRecognizer *three = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(show:)];
     three.numberOfTouchesRequired = 3;
     three.cancelsTouchesInView = NO;
     [w addGestureRecognizer:three];
-    objc_setAssociatedObject(w, &key, tab, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(w, &key, three, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 @end
 
@@ -214,11 +273,22 @@ static void countMade(void) {
     }));
 }
 
+static void hookTouches(void) {
+    SEL sel = @selector(sendEvent:);
+    Method m = class_getInstanceMethod(UIApplication.class, sel);
+    void (*orig)(id, SEL, UIEvent *) = (void *)method_getImplementation(m);
+    method_setImplementation(m, imp_implementationWithBlock(^(id me, UIEvent *e) {
+        [JBTSMenu handle:e];
+        orig(me, sel, e);
+    }));
+}
+
 __attribute__((constructor)) static void boot(void) {
     info = [NSMutableString new];
     install();
     countMade();
     hookPack();
+    hookTouches();
     [NSNotificationCenter.defaultCenter addObserver:JBTSMenu.class selector:@selector(attach:)
         name:UIWindowDidBecomeKeyNotification object:nil];
     dispatch_async(dispatch_get_main_queue(), ^{ install(); countMade(); hookPack(); });
