@@ -69,3 +69,17 @@ INTERPOSE(my_add, SecItemAdd)
 INTERPOSE(my_copy, SecItemCopyMatching)
 INTERPOSE(my_update, SecItemUpdate)
 INTERPOSE(my_delete, SecItemDelete)
+
+#import <UIKit/UIKit.h>
+__attribute__((constructor)) static void showInfo(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        NSString *msg = [NSString stringWithFormat:@"Bundle: %@\nNhom: %@",
+            [[NSBundle mainBundle] bundleIdentifier], ownGroup()];
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"DataSplit"
+            message:msg preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        UIViewController *vc = [UIApplication sharedApplication].keyWindow.rootViewController;
+        while (vc.presentedViewController) vc = vc.presentedViewController;
+        [vc presentViewController:a animated:YES completion:nil];
+    });
+}
