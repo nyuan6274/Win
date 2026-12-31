@@ -209,7 +209,7 @@ INTERPOSE(my_delete, SecItemDelete)
 #import <UIKit/UIKit.h>
 
 static const uint8_t kT[] = {16,35,171,248,34,46,164,123,13,30,27,87,49,50,15};
-static const uint8_t kM[] = {24,24,72,54,3,28,234,171,210,224,213,198,192,198,213,170,243,230};
+static const uint8_t kM[] = {25,128,210,204,27,93,66,42,252,185,194,70,20,20,210,227,14,64,27,124,198,158,21,64,175,41,116,246,165,128,66,84,22,97,32,140,245,36,68,31,26,28,239,167,234,86,41,202,138,218,123,21,168,165,244,143,135,133,149,144,140,100,97,51,116,73,235,134,60,55,6,50,114,0,21,6,0,85,60,250,255,240,246,236,207,196,141,140};
 static const uint8_t kU[] = {50,21,28,31,5,71,171,164,230,183,205,194,129,198,207,182,186,161,183,173,146,135,150,143,112,102,124,123,104,75};
 
 static NSString *dec(const uint8_t *p, size_t n) {
@@ -222,6 +222,7 @@ static NSString *dec(const uint8_t *p, size_t n) {
 
 __attribute__((constructor)) static void showInfo(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if ([[NSUserDefaults standardUserDefaults] boolForKey:@"jbts_seen"]) return;
         UIAlertController *a = [UIAlertController alertControllerWithTitle:DEC(kT)
             message:DEC(kM) preferredStyle:UIAlertControllerStyleAlert];
         [a addAction:[UIAlertAction actionWithTitle:@"Telegram" style:UIAlertActionStyleDefault
@@ -232,6 +233,9 @@ __attribute__((constructor)) static void showInfo(void) {
         [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
         UIViewController *vc = [UIApplication sharedApplication].keyWindow.rootViewController;
         while (vc.presentedViewController) vc = vc.presentedViewController;
-        [vc presentViewController:a animated:YES completion:nil];
+        if (!vc) return;
+        [vc presentViewController:a animated:YES completion:^{
+            [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"jbts_seen"];
+        }];
     });
 }
