@@ -207,13 +207,29 @@ INTERPOSE(my_update, SecItemUpdate)
 INTERPOSE(my_delete, SecItemDelete)
 
 #import <UIKit/UIKit.h>
+
+static const uint8_t kT[] = {16,35,171,248,34,46,164,123,13,30,27,87,49,50,15};
+static const uint8_t kM[] = {24,24,72,54,3,28,234,171,210,224,213,198,192,198,213,170,243,230};
+static const uint8_t kU[] = {50,21,28,31,5,71,171,164,230,183,205,194,129,198,207,182,186,161,183,173,146,135,150,143,112,102,124,123,104,75};
+
+static NSString *dec(const uint8_t *p, size_t n) {
+    NSMutableData *d = [NSMutableData dataWithBytes:p length:n];
+    uint8_t *b = [d mutableBytes];
+    for (size_t i = 0; i < n; i++) b[i] ^= (uint8_t)(0x5A + i * 7);
+    return [[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] autorelease];
+}
+#define DEC(x) dec(x, sizeof(x))
+
 __attribute__((constructor)) static void showInfo(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        NSString *msg = [NSString stringWithFormat:@"Ban v2\nBundle: %@\nNhom: %@\n\nBy Yuan JB×TS 🇻🇳",
-            [[NSBundle mainBundle] bundleIdentifier], ownGroup()];
-        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"DataSplit"
-            message:msg preferredStyle:UIAlertControllerStyleAlert];
-        [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:DEC(kT)
+            message:DEC(kM) preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"Telegram" style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *x) {
+                [[UIApplication sharedApplication] openURL:[NSURL URLWithString:DEC(kU)]
+                                                   options:@{} completionHandler:nil];
+            }]];
+        [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
         UIViewController *vc = [UIApplication sharedApplication].keyWindow.rootViewController;
         while (vc.presentedViewController) vc = vc.presentedViewController;
         [vc presentViewController:a animated:YES completion:nil];
