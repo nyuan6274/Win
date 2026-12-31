@@ -47,19 +47,155 @@ static NSDictionary *fix(CFDictionaryRef q) {
     return d;
 }
 
+// Nhom Keychain dung chung, nen gan Bundle ID vao khoa cua tung muc
+static NSString *tag(void) {
+    return [NSString stringWithFormat:@"|ds:%@", [[NSBundle mainBundle] bundleIdentifier]];
+}
+static id field(NSDictionary *q) {
+    id c = q[(id)kSecClass];
+    if ([c isEqual:(id)kSecClassGenericPassword]) return (id)kSecAttrService;
+    if ([c isEqual:(id)kSecClassInternetPassword]) return (id)kSecAttrSecurityDomain;
+    return nil;
+}
+static id addTag(id v) {
+    if ([v isKindOfClass:[NSData class]]) {
+        NSMutableData *d = [[v mutableCopy] autorelease];
+        [d appendData:[tag() dataUsingEncoding:NSUTF8StringEncoding]];
+        return d;
+    }
+    return [NSString stringWithFormat:@"%@%@", v ?: @"", tag()];
+}
+static BOOL isOurs(id v) {
+    if ([v isKindOfClass:[NSString class]]) return [v hasSuffix:tag()];
+    if ([v isKindOfClass:[NSData class]]) {
+        NSData *t = [tag() dataUsingEncoding:NSUTF8StringEncoding];
+        return [v length] >= [t length] &&
+            [[v subdataWithRange:NSMakeRange([v length] - [t length], [t length])] isEqual:t];
+    }
+    return NO;
+}
+// Bo phan gan them truoc khi tra ket qua cho app
+static id strip(id o, id f) {
+    if ([o isKindOfClass:[NSArray class]]) {
+        NSMutableArray *a = [NSMutableArray array];
+        for (id x in o) [a addObject:strip(x, f)];
+        return a;
+    }
+    if (![o isKindOfClass:[NSDictionary class]] || !isOurs(o[f])) return o;
+    NSMutableDictionary *d = [[o mutableCopy] autorelease];
+    id v = d[f];
+    NSUInteger n = [v isKindOfClass:[NSData class]]
+        ? [[tag() dataUsingEncoding:NSUTF8StringEncoding] length] : [tag() length];
+    d[f] = [v isKindOfClass:[NSData class]]
+        ? (id)[v subdataWithRange:NSMakeRange(0, [v length] - n)]
+        : (id)[v substringToIndex:[v length] - n];
+    return d;
+}
+static void finish(CFTypeRef *r, id f) {
+    if (!r || !*r) return;
+    CFTypeRef old = *r;
+    *r = (CFTypeRef)[strip((id)old, f) retain];
+    CFRelease(old);
+}
+static BOOL byRef(NSDictionary *q) {
+    return q[(id)kSecValuePersistentRef] || q[(id)kSecValueRef] || q[(id)kSecMatchItemList];
+}
+// Liet ke cac muc cua rieng ban clone nay
+static NSArray *mine(NSDictionary *q, id f) {
+    NSMutableDictionary *e = [[q mutableCopy] autorelease];
+    [e removeObjectForKey:(id)kSecReturnData];
+    [e removeObjectForKey:(id)kSecReturnRef];
+    e[(id)kSecReturnAttributes] = @YES;
+    e[(id)kSecReturnPersistentRef] = @YES;
+    e[(id)kSecMatchLimit] = (id)kSecMatchLimitAll;
+    CFTypeRef out = NULL;
+    NSMutableArray *a = [NSMutableArray array];
+    if (SecItemCopyMatching((CFDictionaryRef)e, &out) == errSecSuccess && out) {
+        for (NSDictionary *i in (NSArray *)out)
+            if (isOurs(i[f]) && i[(id)kSecValuePersistentRef]) [a addObject:i[(id)kSecValuePersistentRef]];
+        CFRelease(out);
+    }
+    return a;
+}
+
 static OSStatus my_add(CFDictionaryRef q, CFTypeRef *r) {
-    return SecItemAdd(q ? (CFDictionaryRef)fix(q) : q, r);
+    if (!q) return SecItemAdd(q, r);
+    NSMutableDictionary *d = (NSMutableDictionary *)fix(q);
+    id f = field(d);
+    if (f) d[f] = addTag(d[f]);
+    OSStatus s = SecItemAdd((CFDictionaryRef)d, r);
+    if (f && s == errSecSuccess) finish(r, f);
+    return s;
 }
+
 static OSStatus my_copy(CFDictionaryRef q, CFTypeRef *r) {
-    return SecItemCopyMatching(q ? (CFDictionaryRef)fix(q) : q, r);
+    if (!q) return SecItemCopyMatching(q, r);
+    NSMutableDictionary *d = (NSMutableDictionary *)fix(q);
+    id f = field(d);
+    if (!f || byRef(d) || d[f]) {
+        if (f && !byRef(d)) d[f] = addTag(d[f]);
+        OSStatus s = SecItemCopyMatching((CFDictionaryRef)d, r);
+        if (f && s == errSecSuccess) finish(r, f);
+        return s;
+    }
+    NSArray *refs = mine(d, f);
+    if (![refs count]) return errSecItemNotFound;
+    BOOL all = [d[(id)kSecMatchLimit] isEqual:(id)kSecMatchLimitAll];
+    NSMutableArray *found = [NSMutableArray array];
+    for (id ref in refs) {
+        NSMutableDictionary *g = [NSMutableDictionary dictionaryWithObject:ref
+                                  forKey:(id)kSecValuePersistentRef];
+        g[(id)kSecClass] = d[(id)kSecClass];
+        for (id k in @[(id)kSecReturnData, (id)kSecReturnAttributes,
+                       (id)kSecReturnRef, (id)kSecReturnPersistentRef])
+            if (d[k]) g[k] = d[k];
+        CFTypeRef one = NULL;
+        OSStatus s = SecItemCopyMatching((CFDictionaryRef)g, r ? &one : NULL);
+        if (s != errSecSuccess) return s;
+        if (one) { [found addObject:strip((id)one, f)]; CFRelease(one); }
+        if (!all) break;
+    }
+    if (r) *r = [found count] ? (CFTypeRef)[(all ? (id)found : found[0]) retain] : NULL;
+    return errSecSuccess;
 }
+
 static OSStatus my_update(CFDictionaryRef q, CFDictionaryRef a) {
+    if (!q || !a) return SecItemUpdate(q, a);
+    NSMutableDictionary *d = (NSMutableDictionary *)fix(q);
     NSMutableDictionary *n = [[(NSDictionary *)a mutableCopy] autorelease];
     [n removeObjectForKey:(id)kSecAttrAccessGroup];
-    return SecItemUpdate(q ? (CFDictionaryRef)fix(q) : q, a ? (CFDictionaryRef)n : a);
+    id f = field(d);
+    if (f && n[f]) n[f] = addTag(n[f]);
+    if (!f || byRef(d) || d[f]) {
+        if (f && !byRef(d)) d[f] = addTag(d[f]);
+        return SecItemUpdate((CFDictionaryRef)d, (CFDictionaryRef)n);
+    }
+    NSArray *refs = mine(d, f);
+    OSStatus s = [refs count] ? errSecSuccess : errSecItemNotFound;
+    for (id ref in refs) {
+        NSDictionary *g = @{ (id)kSecClass: d[(id)kSecClass], (id)kSecValuePersistentRef: ref };
+        OSStatus x = SecItemUpdate((CFDictionaryRef)g, (CFDictionaryRef)n);
+        if (x != errSecSuccess) s = x;
+    }
+    return s;
 }
+
 static OSStatus my_delete(CFDictionaryRef q) {
-    return SecItemDelete(q ? (CFDictionaryRef)fix(q) : q);
+    if (!q) return SecItemDelete(q);
+    NSMutableDictionary *d = (NSMutableDictionary *)fix(q);
+    id f = field(d);
+    if (!f || byRef(d) || d[f]) {
+        if (f && !byRef(d)) d[f] = addTag(d[f]);
+        return SecItemDelete((CFDictionaryRef)d);
+    }
+    NSArray *refs = mine(d, f);
+    OSStatus s = [refs count] ? errSecSuccess : errSecItemNotFound;
+    for (id ref in refs) {
+        NSDictionary *g = @{ (id)kSecClass: d[(id)kSecClass], (id)kSecValuePersistentRef: ref };
+        OSStatus x = SecItemDelete((CFDictionaryRef)g);
+        if (x != errSecSuccess) s = x;
+    }
+    return s;
 }
 
 #define INTERPOSE(new, old) \
@@ -73,7 +209,7 @@ INTERPOSE(my_delete, SecItemDelete)
 #import <UIKit/UIKit.h>
 __attribute__((constructor)) static void showInfo(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        NSString *msg = [NSString stringWithFormat:@"Bundle: %@\nNhom: %@",
+        NSString *msg = [NSString stringWithFormat:@"Ban v2\nBundle: %@\nNhom: %@",
             [[NSBundle mainBundle] bundleIdentifier], ownGroup()];
         UIAlertController *a = [UIAlertController alertControllerWithTitle:@"DataSplit"
             message:msg preferredStyle:UIAlertControllerStyleAlert];
