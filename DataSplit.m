@@ -209,7 +209,7 @@ INTERPOSE(my_delete, SecItemDelete)
 #import <UIKit/UIKit.h>
 __attribute__((constructor)) static void showInfo(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        NSString *msg = [NSString stringWithFormat:@"Ban v2\nBundle: %@\nNhom: %@",
+        NSString *msg = [NSString stringWithFormat:@"Ban v2\nBundle: %@\nNhom: %@\n\nBy Yuan JB×TS 🇻🇳",
             [[NSBundle mainBundle] bundleIdentifier], ownGroup()];
         UIAlertController *a = [UIAlertController alertControllerWithTitle:@"DataSplit"
             message:msg preferredStyle:UIAlertControllerStyleAlert];
