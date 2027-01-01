@@ -7,7 +7,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 -dynamiclib -fobjc-arc \
-            -framework UIKit -framework Foundation \
+            -framework UIKit -framework Foundation -framework CoreGraphics \
             -install_name @executable_path/GhostLite.dylib GhostLite.m -o GhostLite.dylib
       - uses: actions/upload-artifact@v4
         with:
