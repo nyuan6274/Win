@@ -1,12 +1,13 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
-static NSString *const kRead = @"gl_read", *const kOnline = @"gl_online", *const kTyping = @"gl_typing", *const kButton = @"gl_button";
+static NSString *const kRead = @"gl_read", *const kOnline = @"gl_online", *const kTyping = @"gl_typing", *const kButton = @"gl_button", *const kAds = @"gl_ads";
 static BOOL On(NSString *k) { return [NSUserDefaults.standardUserDefaults boolForKey:k]; }
 
 #pragma mark - Chặn request MTProto
 
 static void (*origAdd)(id, SEL, id);
+static NSUInteger gBlocked = 0;   // số lần đã chặn báo "đã đọc"
 static void hookAdd(id self, SEL _cmd, id req) {
     NSData *p = [req valueForKey:@"payload"];
     if (p.length >= 4) {
@@ -15,11 +16,13 @@ static void hookAdd(id self, SEL _cmd, id req) {
         if (c == 0xcb9f372d && p.length >= 16) {           // invokeAfterMsg
             off = 12; [p getBytes:&c range:NSMakeRange(off, 4)];
         }
+        // messages.getSponsoredMessages: chặn tải quảng cáo
+        if (On(kAds) && c == 0x3d6ce850) return;
         // setTyping
         if (On(kTyping) && c == 0x58943ee2) return;
         // readHistory, channels.readHistory, readMessageContents (x2), readDiscussion
         if (On(kRead) && (c == 0x0e306d3a || c == 0xcc104937 || c == 0x36a73f77 ||
-                          c == 0xeab5dc38 || c == 0xf731a9f4)) return;
+                          c == 0xeab5dc38 || c == 0xf731a9f4)) { gBlocked++; return; }
         // account.updateStatus: ép offline = true
         if (On(kOnline) && c == 0x6628562c && p.length >= off + 8) {
             NSMutableData *m = [p mutableCopy];
@@ -92,6 +95,10 @@ static NSString *TextOf(UIView *v) {
     return best;
 }
 
+@interface GLEye : NSObject
++ (void)refresh:(UIWindow *)w;
+@end
+
 @interface GLButton : NSObject
 @end
 @implementation GLButton
@@ -121,7 +128,10 @@ static NSString *TextOf(UIView *v) {
 + (void)tick {
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
         if (s.activationState == UISceneActivationStateForegroundActive && [s isKindOfClass:UIWindowScene.class])
-            for (UIWindow *w in ((UIWindowScene *)s).windows) [self scan:w];
+            for (UIWindow *w in ((UIWindowScene *)s).windows) {
+                [self scan:w];
+                if (w.isKeyWindow) [GLEye refresh:w];
+            }
 }
 @end
 
@@ -130,12 +140,18 @@ static NSString *TextOf(UIView *v) {
 @interface GLMenu : UITableViewController
 @end
 @implementation GLMenu
-- (NSArray *)rows { return @[@[@"Xem tin nhắn ẩn danh", kRead], @[@"Tắt trực tuyến", kOnline], @[@"Ẩn đang nhập", kTyping], @[@"Nút dịch cạnh tin nhắn", kButton]]; }
-- (void)viewDidLoad { [super viewDidLoad]; self.title = @"GhostLite"; }
-- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return 5; }
+- (NSArray *)rows { return @[@[@"Xem tin nhắn ẩn danh", kRead], @[@"Tắt trực tuyến", kOnline], @[@"Ẩn đang nhập", kTyping], @[@"Nút dịch cạnh tin nhắn", kButton], @[@"Chặn quảng cáo", kAds]]; }
+- (void)viewDidLoad { [super viewDidLoad]; self.title = @"GhostLite";
+    UILabel *f = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 56)];
+    f.text = @"JB×TS 🇻🇳";
+    f.textAlignment = NSTextAlignmentCenter;
+    f.textColor = UIColor.secondaryLabelColor;
+    self.tableView.tableFooterView = f;
+}
+- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return 6; }
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)i {
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    if (i.row == 4) { c.textLabel.text = @"Dịch nội dung đã sao chép"; c.textLabel.textColor = UIColor.systemBlueColor; return c; }
+    if (i.row == 5) { c.textLabel.text = @"Dịch nội dung đã sao chép"; c.textLabel.textColor = UIColor.systemBlueColor; return c; }
     c.textLabel.text = self.rows[i.row][0];
     c.selectionStyle = UITableViewCellSelectionStyleNone;
     UISwitch *s = [UISwitch new]; s.tag = i.row; s.on = On(self.rows[i.row][1]);
@@ -146,7 +162,7 @@ static NSString *TextOf(UIView *v) {
 - (void)flip:(UISwitch *)s { [NSUserDefaults.standardUserDefaults setBool:s.on forKey:self.rows[s.tag][1]]; }
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)i {
     [t deselectRowAtIndexPath:i animated:YES];
-    if (i.row == 4) Translate(UIPasteboard.generalPasteboard.string);
+    if (i.row == 5) Translate(UIPasteboard.generalPasteboard.string);
 }
 @end
 
@@ -176,6 +192,36 @@ static NSString *TextOf(UIView *v) {
     if (g.state != UIGestureRecognizerStateBegan || TopVC().presentingViewController) return;
     UINavigationController *n = [[UINavigationController alloc] initWithRootViewController:[[GLMenu alloc] initWithStyle:UITableViewStyleInsetGrouped]];
     [TopVC() presentViewController:n animated:YES completion:nil];
+}
+@end
+
+#pragma mark - Nút con mắt
+
+@implementation GLEye
++ (void)refresh:(UIWindow *)w {
+    static UIButton *eye;
+    if (!eye) {
+        eye = [UIButton buttonWithType:UIButtonTypeSystem];
+        eye.frame = CGRectMake(w.bounds.size.width - 52, w.bounds.size.height * 0.62, 44, 44);
+        eye.layer.cornerRadius = 22;
+        eye.backgroundColor = UIColor.systemBackgroundColor;
+        eye.titleLabel.font = [UIFont systemFontOfSize:10];
+        [eye addTarget:self action:@selector(toggle) forControlEvents:UIControlEventTouchUpInside];
+        [eye addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:GLOpener.class action:@selector(open:)]];
+        [eye addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)]];
+    }
+    if (eye.superview != w) [w addSubview:eye];
+    [w bringSubviewToFront:eye];
+    BOOL on = On(kRead);
+    [eye setImage:[UIImage systemImageNamed:on ? @"eye.slash.fill" : @"eye"] forState:UIControlStateNormal];
+    eye.tintColor = on ? UIColor.systemGreenColor : UIColor.systemGrayColor;
+    [eye setTitle:(on && gBlocked) ? [NSString stringWithFormat:@"%lu", (unsigned long)gBlocked] : nil forState:UIControlStateNormal];
+}
++ (void)toggle {
+    [NSUserDefaults.standardUserDefaults setBool:!On(kRead) forKey:kRead];
+}
++ (void)drag:(UIPanGestureRecognizer *)g {
+    g.view.center = [g locationInView:g.view.superview];
 }
 @end
 
