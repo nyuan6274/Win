@@ -1,7 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
-static NSString *const kRead = @"gl_read", *const kOnline = @"gl_online", *const kTyping = @"gl_typing";
+static NSString *const kRead = @"gl_read", *const kOnline = @"gl_online", *const kTyping = @"gl_typing", *const kButton = @"gl_button";
 static BOOL On(NSString *k) { return [NSUserDefaults.standardUserDefaults boolForKey:k]; }
 
 #pragma mark - Chặn request MTProto
@@ -52,9 +52,8 @@ static void Show(NSString *title, NSString *msg) {
     [TopVC() presentViewController:a animated:YES completion:nil];
 }
 
-static void Translate(void) {
-    NSString *text = UIPasteboard.generalPasteboard.string;
-    if (!text.length) { Show(@"Dịch", @"Clipboard trống"); return; }
+static void Translate(NSString *text) {
+    if (!text.length) { Show(@"Dịch", @"Không có chữ để dịch"); return; }
     NSURLComponents *u = [NSURLComponents componentsWithString:@"https://translate.googleapis.com/translate_a/single"];
     NSCharacterSet *ok = [NSCharacterSet alphanumericCharacterSet];
     u.percentEncodedQuery = [@"client=gtx&sl=auto&tl=vi&dt=t&q=" stringByAppendingString:
@@ -69,17 +68,74 @@ static void Translate(void) {
     }] resume];
 }
 
+#pragma mark - Nút dịch cạnh tin nhắn
+
+static BOOL IsNode(UIView *v, NSString *suffix) {
+    SEL s = NSSelectorFromString(@"asyncdisplaykit_node");
+    if (![v respondsToSelector:s]) return NO;
+    id node = [v valueForKey:@"asyncdisplaykit_node"];
+    return node && [NSStringFromClass([node class]) hasSuffix:suffix];
+}
+static UIView *FindNode(UIView *v, NSString *suffix) {
+    if (IsNode(v, suffix)) return v;
+    for (UIView *c in v.subviews) { UIView *f = FindNode(c, suffix); if (f) return f; }
+    return nil;
+}
+// Lấy chữ từ nhãn trợ năng (VoiceOver) dài nhất trong tin nhắn
+static NSString *TextOf(UIView *v) {
+    NSString *best = v.accessibilityValue.length ? v.accessibilityValue : v.accessibilityLabel;
+    for (UIView *c in v.subviews) {
+        if (c.tag == 7777) continue;
+        NSString *t = TextOf(c);
+        if (t.length > best.length) best = t;
+    }
+    return best;
+}
+
+@interface GLButton : NSObject
+@end
+@implementation GLButton
++ (void)tap:(UIButton *)b { Translate(TextOf(b.superview)); }
++ (void)scan:(UIView *)v {
+    if (!IsNode(v, @".ChatMessageBubbleItemNode")) {
+        for (UIView *c in v.subviews) [self scan:c];
+        return;
+    }
+    UIButton *b = (UIButton *)[v viewWithTag:7777];
+    UIView *bg = On(kButton) ? FindNode(v, @".ChatMessageBackground") : nil;
+    if (!bg) { [b removeFromSuperview]; return; }
+    if (!b) {
+        b = [UIButton buttonWithType:UIButtonTypeSystem];
+        b.tag = 7777;
+        b.backgroundColor = UIColor.systemBackgroundColor;
+        b.layer.cornerRadius = 15;
+        [b setImage:[UIImage systemImageNamed:@"globe"] forState:UIControlStateNormal];
+        [b addTarget:self action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];
+        [v addSubview:b];
+    }
+    CGRect f = [bg convertRect:bg.bounds toView:v];
+    CGFloat x = CGRectGetMidX(f) < v.bounds.size.width / 2 ? CGRectGetMaxX(f) + 4 : CGRectGetMinX(f) - 34;
+    x = MAX(2, MIN(x, v.bounds.size.width - 32));
+    b.frame = CGRectMake(x, CGRectGetMaxY(f) - 32, 30, 30);
+}
++ (void)tick {
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
+        if (s.activationState == UISceneActivationStateForegroundActive && [s isKindOfClass:UIWindowScene.class])
+            for (UIWindow *w in ((UIWindowScene *)s).windows) [self scan:w];
+}
+@end
+
 #pragma mark - Menu
 
 @interface GLMenu : UITableViewController
 @end
 @implementation GLMenu
-- (NSArray *)rows { return @[@[@"Xem tin nhắn ẩn danh", kRead], @[@"Tắt trực tuyến", kOnline], @[@"Ẩn đang nhập", kTyping]]; }
+- (NSArray *)rows { return @[@[@"Xem tin nhắn ẩn danh", kRead], @[@"Tắt trực tuyến", kOnline], @[@"Ẩn đang nhập", kTyping], @[@"Nút dịch cạnh tin nhắn", kButton]]; }
 - (void)viewDidLoad { [super viewDidLoad]; self.title = @"GhostLite"; }
-- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return 4; }
+- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return 5; }
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)i {
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    if (i.row == 3) { c.textLabel.text = @"Dịch nội dung đã sao chép"; c.textLabel.textColor = UIColor.systemBlueColor; return c; }
+    if (i.row == 4) { c.textLabel.text = @"Dịch nội dung đã sao chép"; c.textLabel.textColor = UIColor.systemBlueColor; return c; }
     c.textLabel.text = self.rows[i.row][0];
     c.selectionStyle = UITableViewCellSelectionStyleNone;
     UISwitch *s = [UISwitch new]; s.tag = i.row; s.on = On(self.rows[i.row][1]);
@@ -90,21 +146,43 @@ static void Translate(void) {
 - (void)flip:(UISwitch *)s { [NSUserDefaults.standardUserDefaults setBool:s.on forKey:self.rows[s.tag][1]]; }
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)i {
     [t deselectRowAtIndexPath:i animated:YES];
-    if (i.row == 3) Translate();
+    if (i.row == 4) Translate(UIPasteboard.generalPasteboard.string);
 }
 @end
 
-@interface GLOpener : NSObject
+@interface GLOpener : NSObject <UIGestureRecognizerDelegate>
 @end
 @implementation GLOpener
+// Điểm chạm có nằm trên tab tin nhắn ở đáy màn hình không
++ (BOOL)chatTab:(UIView *)v point:(CGPoint)p window:(UIWindow *)w {
+    if (v.hidden || v.alpha < 0.01) return NO;
+    NSString *l = v.accessibilityLabel;
+    if (l.length) {
+        CGRect f = [v convertRect:v.bounds toView:w];
+        if (CGRectContainsPoint(f, p) && f.size.width < w.bounds.size.width / 2 &&
+            CGRectGetMidY(f) > w.bounds.size.height - 110)
+            for (NSString *name in @[@"Chats", @"Tin nhắn", @"Trò chuyện", @"Đoạn chat"])
+                if ([l hasPrefix:name]) return YES;
+    }
+    for (UIView *c in v.subviews) if ([self chatTab:c point:p window:w]) return YES;
+    return NO;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t {
+    UIWindow *w = (UIWindow *)g.view;
+    return [GLOpener chatTab:w point:[t locationInView:w] window:w];
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return YES; }
 + (void)open:(UILongPressGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateBegan) return;
+    if (g.state != UIGestureRecognizerStateBegan || TopVC().presentingViewController) return;
     UINavigationController *n = [[UINavigationController alloc] initWithRootViewController:[[GLMenu alloc] initWithStyle:UITableViewStyleInsetGrouped]];
     [TopVC() presentViewController:n animated:YES completion:nil];
 }
 @end
 
 __attribute__((constructor)) static void init(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSTimer scheduledTimerWithTimeInterval:0.4 repeats:YES block:^(NSTimer *t) { [GLButton tick]; }];
+    });
     Method m = class_getInstanceMethod(NSClassFromString(@"MTRequestMessageService"), NSSelectorFromString(@"addRequest:"));
     if (m) origAdd = (void *)method_setImplementation(m, (IMP)hookAdd);
     [NSNotificationCenter.defaultCenter addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
@@ -116,5 +194,10 @@ __attribute__((constructor)) static void init(void) {
         g.cancelsTouchesInView = NO;
         [w addGestureRecognizer:g];
         objc_setAssociatedObject(w, &key, g, OBJC_ASSOCIATION_RETAIN);
+        static GLOpener *delegate;
+        if (!delegate) delegate = [GLOpener new];
+        UILongPressGestureRecognizer *tab = [[UILongPressGestureRecognizer alloc] initWithTarget:GLOpener.class action:@selector(open:)];
+        tab.delegate = delegate;
+        [w addGestureRecognizer:tab];
     }];
 }
